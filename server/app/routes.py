@@ -1,5 +1,6 @@
 # Libraries
-from flask import Blueprint, url_for
+import os
+from flask import Blueprint, url_for, send_from_directory, abort
 from datetime import datetime
 
 from flask import current_app
@@ -10,6 +11,17 @@ router = Blueprint("main", __name__)
 @router.route("/test")
 def test():
     return {'data': 'test success', "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+
+_UPLOADS_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "uploads"))
+
+@router.route("/uploads/<path:filename>")
+def serve_upload(filename):
+    """Serve locally-stored uploads (X-ray images, GradCAM heatmaps)."""
+    safe_path = os.path.abspath(os.path.join(_UPLOADS_ROOT, filename))
+    if not safe_path.startswith(_UPLOADS_ROOT):
+        abort(404)
+    directory, fname = os.path.split(safe_path)
+    return send_from_directory(directory, fname)
 
 def has_no_empty_params(rule):
     defaults = rule.defaults if rule.defaults is not None else ()

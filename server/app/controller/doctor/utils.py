@@ -1,5 +1,8 @@
+import os
+from flask import current_app
 from app.extensions import bcrypt
-from google.cloud import storage
+
+LOCAL_UPLOADS_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "..", "uploads")
 
 def allowed_file(filename:str):
     ALLOWED_EXTENSIONS = {'heic', 'png', 'jpg', 'jpeg', 'gif'}
@@ -13,24 +16,27 @@ def hashPassword(password:str) -> bytes:
 	return bcrypt.generate_password_hash(password)
 
 def uploadToGoogleCloud(bucketName, destinationBlobName, sourceFile, contentType="image/jpeg"):
-    """Uploads a file to the bucket."""
-    storageClient = storage.Client()
-    bucket = storageClient.bucket(bucketName)
-    blob = bucket.blob(destinationBlobName)
-    blob.upload_from_file(sourceFile, content_type=contentType)
-    blob.cache_control = "private, no-cache, max-age=0"
-    blob.patch()
-    return blob.public_url
+    """Save the file to local disk (GCS bypass for demo). Returns a localhost URL."""
+    abs_path = os.path.abspath(os.path.join(LOCAL_UPLOADS_ROOT, destinationBlobName))
+    os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+    if hasattr(sourceFile, "read"):
+        sourceFile.seek(0)
+        with open(abs_path, "wb") as f:
+            f.write(sourceFile.read())
+    else:
+        with open(abs_path, "wb") as f:
+            f.write(sourceFile)
+    server_url = current_app.config.get("SERVER_URL", "http://localhost:5000")
+    return f"{server_url}/api/uploads/{destinationBlobName}"
 
 def deleteFromGoogleCloud(bucketName, destinationBlobName):
-    """Deletes a file from the bucket."""
+    """Delete a file from local disk (GCS bypass)."""
     extensions = ["heic", "png", "jpg", "jpeg", "gif"]
-    storageClient = storage.Client()
-    bucket = storageClient.bucket(bucketName)
     for ext in extensions:
+        p = os.path.abspath(os.path.join(LOCAL_UPLOADS_ROOT, f"{destinationBlobName}.{ext}"))
         try:
-            blob = bucket.blob(f"{destinationBlobName}.{ext}")
-            blob.delete()
-        except:
+            if os.path.exists(p):
+                os.remove(p)
+        except Exception:
             pass
     return True

@@ -157,15 +157,15 @@ class Report(db.Model):
         gradcam_image.save(gradcam_image_io, format='JPEG')
         gradcam_image_io.seek(0)  # Reset the stream position to the beginning
 
-        # Upload gradcam image to gcloud
+        # Save gradcam image to local disk (GCS bypass)
         gradcam_image_filename = f"{consultation.id}_highlighted.png"
-        storageClient = storage.Client()
-        bucket = storageClient.bucket(current_app.config["BUCKET_NAME"])
-        blob = bucket.blob(f"xrayImages/{gradcam_image_filename}")
-        blob.upload_from_file(gradcam_image_io, content_type="image/jpeg")
-        blob.cache_control = "private, no-cache, max-age=0"
-        blob.patch()
-        gradcam_image_url = blob.public_url
+        from app.controller.doctor.utils import uploadToGoogleCloud
+        gradcam_image_url = uploadToGoogleCloud(
+            current_app.config["BUCKET_NAME"],
+            f"xrayImages/{gradcam_image_filename}",
+            gradcam_image_io,
+            contentType="image/png",
+        )
 
         # Map the class index to the classification
         idx_to_classification_mapping = {0: "Healthy", 1: "Covid-19", 2: "Other Lung Infection"}
@@ -440,13 +440,20 @@ class Report(db.Model):
         # Serialize the patient object
         patientData = patient.serialize()
 
-        # Load the json from strings
+        # Load the json from strings (tolerate missing/invalid values)
+        def _safeLoad(val):
+            if val is None or val == "":
+                return []
+            try:
+                return json.loads(val)
+            except (TypeError, ValueError):
+                return val
         if report.classification == "Healthy":
-            prescriptions = report.prescriptions
-            lifestyleChanges = report.lifestyleChanges
+            prescriptions = report.prescriptions or ""
+            lifestyleChanges = report.lifestyleChanges or ""
         else:
-            prescriptions = json.loads(report.prescriptions)
-            lifestyleChanges = json.loads(report.lifestyleChanges)
+            prescriptions = _safeLoad(report.prescriptions)
+            lifestyleChanges = _safeLoad(report.lifestyleChanges)
         
         # Get the data for the report (according to report template)
         dataForReport = {
@@ -493,28 +500,27 @@ class Report(db.Model):
         template = template_env.get_template("reportTemplate.html")
         output_text = template.render(dataForReport)
 
-        # Generate the PDF
-        config = pdfkit.configuration(wkhtmltopdf = current_app.config["WKHTML_PATH"])
-        pdfkit.from_string(output_text, 'pdf_generated.pdf', configuration=config)
+        # Generate the PDF using xhtml2pdf (pure Python, no wkhtmltopdf needed)
+        from xhtml2pdf import pisa
+        from io import BytesIO
+        pdf_buffer = BytesIO()
+        pisa_status = pisa.CreatePDF(src=output_text, dest=pdf_buffer)
+        if pisa_status.err:
+            return (False, f"Failed to generate PDF: {pisa_status.err} errors")
+        pdf_buffer.seek(0)
 
-        # Upload the PDF to Google Cloud
-        storageClient = storage.Client()
+        # Save PDF locally (GCS bypass for demo)
+        from app.controller.doctor.utils import uploadToGoogleCloud
         reportFilename = f"{report.id}.pdf"
         destinationBlobName = f"pdfReports/{reportFilename}"
-        bucket = storageClient.bucket(current_app.config["BUCKET_NAME"])
-        blob = bucket.blob(destinationBlobName)
-
-        # Open generated PDF file
-        with open("pdf_generated.pdf", "rb") as sourceFile:
-            blob.upload_from_file(sourceFile, content_type="application/pdf")
-        # Delete the local PDF file
-        os.remove("pdf_generated.pdf")
-
-        # Remove cache control
-        blob.cache_control = "private, no-cache, max-age=0"
-        blob.patch()
+        pdf_url = uploadToGoogleCloud(
+            current_app.config["BUCKET_NAME"],
+            destinationBlobName,
+            pdf_buffer,
+            contentType="application/pdf",
+        )
 
         # Update the report
-        report.reportUrl = blob.public_url
+        report.reportUrl = pdf_url
         db.session.commit()
         return (True, "COVID-19 report generated successfully.")
